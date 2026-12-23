@@ -335,10 +335,25 @@ def resolve_registered_admin(model: type[models.Model]) -> Any | None:
     Guards against model_name collisions across apps / proxy mismatches by
     requiring the registered entry to share the model's concrete model.
     """
-    registered_model, model_admin = get_model_admin(model._meta.model_name or "")
-    if registered_model is not None and registered_model._meta.concrete_model is model._meta.concrete_model:
-        return model_admin
+    for key in (model._meta.model_name or "", prefixed_registry_key(model)):
+        registered_model, model_admin = get_model_admin(key)
+        if registered_model is not None and registered_model._meta.concrete_model is model._meta.concrete_model:
+            return model_admin
     return None
+
+
+def prefixed_registry_key(model: type[models.Model]) -> str:
+    return f"{model._meta.app_label}_{model._meta.model_name}"
+
+
+def get_tool_model_name(model: type[models.Model]) -> str:
+    from django_admin_mcp.mixin import MCPAdminMixin  # noqa: PLC0415
+
+    prefixed = prefixed_registry_key(model)
+    info = MCPAdminMixin._registered_models.get(prefixed)
+    if info is not None and info["model"] is model:
+        return prefixed
+    return model._meta.model_name or ""
 
 
 def resolve_related_admin(model: type[models.Model]) -> Any | None:

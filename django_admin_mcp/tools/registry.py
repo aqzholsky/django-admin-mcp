@@ -33,6 +33,7 @@ from django_admin_mcp.handlers.base import (
     check_permission,
     get_mcp_description,
     get_model_admin,
+    get_tool_model_name,
     resolve_field_visibility,
     resolve_registered_admin,
     safe_error_message,
@@ -182,7 +183,7 @@ def get_model_tools(model: type[models.Model], model_admin: Any = None) -> list[
     Returns:
         List of Tool definitions for the model.
     """
-    model_name = model._meta.model_name
+    model_name = get_tool_model_name(model)
     verbose_name = model._meta.verbose_name
 
     if model_admin is None:

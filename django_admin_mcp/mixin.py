@@ -8,9 +8,11 @@ When added to a ModelAdmin class, it exposes the model's CRUD operations through
 import logging
 from typing import Any
 
+from django.conf import settings
 from django.db import models
 
 from django_admin_mcp.handlers import create_mock_request
+from django_admin_mcp.handlers.base import prefixed_registry_key
 from django_admin_mcp.protocol.types import TextContent, Tool
 from django_admin_mcp.tools import call_tool, get_find_models_tool, get_model_tools
 
@@ -75,6 +77,7 @@ class MCPAdminMixin:
 
     # Class-level registry to track registered models
     _registered_models: dict[str, dict[str, Any]] = {}
+    _ambiguous_model_names: set[str] = set()
 
     @classmethod
     def register_model_tools(cls, model_admin_instance):
@@ -86,6 +89,10 @@ class MCPAdminMixin:
         """
         model = model_admin_instance.model
         model_name = model._meta.model_name
+
+        if getattr(settings, "MCP_PREFIX_COLLIDING_MODELS", False):
+            cls._register_with_app_prefix_on_collision(model, model_admin_instance)
+            return
 
         # Skip if already registered
         if model_name in cls._registered_models:
@@ -107,6 +114,28 @@ class MCPAdminMixin:
             "model": model,
             "admin": model_admin_instance,
         }
+
+    @classmethod
+    def _register_with_app_prefix_on_collision(cls, model, model_admin_instance):
+        # Every colliding model is keyed "<app_label>_<model_name>", the first one included, so a
+        # tool name never depends on which admin module happened to be imported first.
+        model_name = model._meta.model_name
+        prefixed = prefixed_registry_key(model)
+        for key in (model_name, prefixed):
+            existing = cls._registered_models.get(key)
+            if existing is not None and existing["model"]._meta.concrete_model is model._meta.concrete_model:
+                return
+
+        existing = cls._registered_models.get(model_name)
+        if existing is None and model_name not in cls._ambiguous_model_names:
+            cls._registered_models[model_name] = {"model": model, "admin": model_admin_instance}
+            return
+
+        if existing is not None:
+            del cls._registered_models[model_name]
+            cls._registered_models[prefixed_registry_key(existing["model"])] = existing
+        cls._ambiguous_model_names.add(model_name)
+        cls._registered_models[prefixed] = {"model": model, "admin": model_admin_instance}
 
     @classmethod
     async def handle_tool_call(cls, name: str, arguments: dict[str, Any], user=None) -> list[TextContent]:

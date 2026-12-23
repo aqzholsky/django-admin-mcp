@@ -10,6 +10,8 @@ from django.apps import apps
 from django.db import models as dj_models
 
 from django_admin_mcp import MCPAdminMixin
+from django_admin_mcp.handlers.base import get_tool_model_name, resolve_registered_admin
+from django_admin_mcp.tools import get_model_tools
 from tests.models import Article, Author
 
 
@@ -118,3 +120,53 @@ class TestModelNameCollision:
 
         assert not caplog.records
         assert MCPAdminMixin._registered_models["author"]["model"] is Author
+
+
+@pytest.mark.django_db
+class TestPrefixCollidingModels:
+    @pytest.fixture
+    def colliding_author(self, settings):
+        settings.MCP_PREFIX_COLLIDING_MODELS = True
+        registered = dict(MCPAdminMixin._registered_models)
+        ambiguous = set(MCPAdminMixin._ambiguous_model_names)
+        clone, cleanup = TestModelNameCollision()._make_colliding_author()
+        clone_admin = SimpleNamespace(model=clone, mcp_expose=True)
+        MCPAdminMixin.register_model_tools(clone_admin)
+        yield clone, clone_admin
+        MCPAdminMixin._registered_models.clear()
+        MCPAdminMixin._registered_models.update(registered)
+        MCPAdminMixin._ambiguous_model_names.clear()
+        MCPAdminMixin._ambiguous_model_names.update(ambiguous)
+        cleanup()
+
+    def test_both_models_get_prefixed_keys(self, colliding_author):
+        clone, clone_admin = colliding_author
+        registry = MCPAdminMixin._registered_models
+        assert "author" not in registry
+        assert registry["tests_author"]["model"] is Author
+        assert registry["collision_test_author"]["admin"] is clone_admin
+
+    def test_tool_names_and_admin_lookup_follow_prefixed_keys(self, colliding_author):
+        clone, clone_admin = colliding_author
+        assert get_tool_model_name(Author) == "tests_author"
+        assert get_tool_model_name(clone) == "collision_test_author"
+        names = {tool.name for tool in get_model_tools(clone, clone_admin)}
+        assert "list_collision_test_author" in names
+        assert resolve_registered_admin(clone) is clone_admin
+        assert resolve_registered_admin(Author) is MCPAdminMixin._registered_models["tests_author"]["admin"]
+
+    def test_later_model_with_ambiguous_name_is_prefixed(self, colliding_author):
+        meta = type("Meta", (), {"app_label": "collision_third"})
+        third = type("Author", (dj_models.Model,), {"__module__": "tests.collision_models", "Meta": meta})
+        try:
+            MCPAdminMixin.register_model_tools(SimpleNamespace(model=third))
+            assert MCPAdminMixin._registered_models["collision_third_author"]["model"] is third
+            assert "author" not in MCPAdminMixin._registered_models
+        finally:
+            apps.all_models["collision_third"].pop("author", None)
+            apps.clear_cache()
+
+    def test_reregistering_prefixed_model_is_a_no_op(self, colliding_author):
+        clone, clone_admin = colliding_author
+        MCPAdminMixin.register_model_tools(SimpleNamespace(model=clone))
+        assert MCPAdminMixin._registered_models["collision_test_author"]["admin"] is clone_admin
