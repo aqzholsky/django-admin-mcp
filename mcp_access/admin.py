@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
+
 from django_admin_mcp import MCPAdminMixin
 from django_admin_mcp.admin import MCPTokenAdmin
 

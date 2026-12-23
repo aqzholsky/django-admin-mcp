@@ -33,6 +33,7 @@ ALLOWED_HOSTS = []
 INSTALLED_APPS = [
     "django_admin_mcp",
     "shop",
+    "crm",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -128,3 +129,10 @@ MAILERS = {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
     },
 }
+
+MCP_PREFIX_COLLIDING_MODELS = True
+MCP_ACCESS_MODELS = {
+    "shop.Contact": {"exclude": ["phone"]},
+    "crm.Contact": {},
+}
+MCP_ACCESS_HIDDEN_FIELD_CLASSES = ["shop.fields.SecretField"]

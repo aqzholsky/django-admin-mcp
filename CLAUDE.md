@@ -27,6 +27,7 @@
 - `mcp_access/`: наш код.
   - `views.py`: `mcp_readonly` (эндпоинт `/mcp/`) и `my_token` (страница `/admin/mcp-token/`).
   - `admin.py`: базовый класс `MCPReadableAdmin`, скрытие хеша пароля и таблицы токенов.
+  - `registry.py` и `apps.py`: открытие моделей по настройке `MCP_ACCESS_MODELS`, без правки их admin-классов.
   - `tests.py`: тесты требований.
 - `demo/`: маленький Django-проект для тестов и ручной проверки. В пакет не входит.
 
@@ -50,13 +51,40 @@
 - `TokenUser.is_superuser` всегда `False`, из-за чего `get_queryset` с проверкой на суперпользователя вёл бы себя не как в админке.
 - `related_*` отдавал хеш пароля через связь на `User`, если у вызывающего есть право просмотра пользователей. Закрыто через `UserAdmin.mcp_exclude_fields = ["password"]`. Атрибут задан на классе: вариант через `admin.site._registry` зависел от порядка `INSTALLED_APPS` и не срабатывал. Если админка пользователей не наследует `UserAdmin`, поле нужно скрыть в ней самой.
 - Скрытые поля нельзя подобрать через `filters` и `order_by`: ядро их отклоняет, на это есть тест.
-- Имена инструментов строятся из имени модели без приложения. Из двух моделей `Order` в MCP попадёт одна.
+- Имена инструментов строятся из имени модели без приложения. Из двух моделей `Order` в MCP попадёт одна. Исправлено правкой ядра, см. ниже.
+- Ядро скрывает поля только по `mcp_fields`/`fields` и `mcp_exclude_fields`/`exclude`. `fieldsets`, `get_fields()` и `get_exclude()` не учитываются, а нередактируемые поля отдаются (upstream issue #117). Поле, спрятанное в админке через `fieldsets`, без нашего `registry.py` ушло бы в MCP.
+- Поля, которые расшифровываются в `from_db_value`, ядро отдаёт открытым текстом. Их классы перечисляем в `MCP_ACCESS_HIDDEN_FIELD_CLASSES`.
+- Поиск идёт по `search_fields` админки. Если поле из `search_fields` скрыто, поиском можно проверить, есть ли значение. В админке эта возможность та же.
 - Модель видна напрямую, только если её админка использует миксин и `mcp_expose = True`. Но через связи отдаются и модели с обычной админкой.
 - Срок токена по умолчанию 90 дней.
 - Токен в URL ядро поддерживает через `MCP_ALLOW_URL_TOKEN`. Не используем: такой токен попадает в логи.
 
 `mcp_access` импортирует внутренние функции ядра, поэтому после обновления из upstream прогонять тесты:
 `handlers.base.attach_messages_storage`, `tools.call_tool`, `tools.get_tools`, `views.authenticate_token`, `models.MCPToken`, `admin.MCPTokenAdmin`.
+
+## Правка ядра: `MCP_PREFIX_COLLIDING_MODELS`
+
+Согласовано 23.12.2026. При `MCP_PREFIX_COLLIDING_MODELS = True` все модели с совпадающим `model_name` получают ключ `<app_label>_<model_name>`, включая первую: `list_shop_contact`, `list_crm_contact`, а `list_contact` нет. Имя не зависит от порядка импорта admin-модулей. По умолчанию настройка выключена, поэтому upstream-тест `test_collision_with_different_model_warns_and_keeps_first` не менялся.
+
+Изменены `mixin.py` (`register_model_tools`, `_ambiguous_model_names`), `handlers/base.py` (`prefixed_registry_key`, `get_tool_model_name`, поиск в `resolve_registered_admin`), `tools/registry.py` (имена инструментов). Тесты в `tests/mixin/test_mixin.py::TestPrefixCollidingModels`.
+
+Не сделано: `describe_*` в `related_model` по-прежнему отдаёт имя без приложения.
+
+## Открытие моделей через настройки
+
+```python
+INSTALLED_APPS = [..., "django.contrib.admin", ..., "django_admin_mcp", "mcp_access"]  # mcp_access после admin
+MCP_ACCESS_MODELS = {"app_label.Model": {"exclude": ["field"]}, ...}  # или {"fields": [...]} для админки с get_fields()
+MCP_ACCESS_HIDDEN_FIELD_CLASSES = ["path.to.EncryptedField"]
+```
+
+`mcp_access.apps.MCPAccessConfig.ready()` для каждой модели из списка:
+- берёт её админку из `admin.site._registry` и регистрирует в ядре;
+- ставит `mcp_fields` как в админке: `fieldsets` или `fields`, иначе редактируемые поля и `readonly_fields`, плюс `list_display` и первичный ключ;
+- вычитает `exclude`, `mcp_exclude_fields` класса и поля классов из `MCP_ACCESS_HIDDEN_FIELD_CLASSES`;
+- падает с `ImproperlyConfigured`, если поле не существует, у модели нет админки или админка переопределяет `get_fields`/`get_fieldsets`/`get_exclude` без явного `fields`.
+
+Всем остальным админкам ставит `mcp_fields = [pk]`: через `related_*` и `include_related` от них уходит только id. Админки на `MCPReadableAdmin` это не задевает.
 
 ## Команды
 
@@ -93,5 +121,5 @@ python demo/manage.py runserver         # затем /admin/mcp-token/
 
 ## Открытые вопросы к заказчику
 
-- Откуда подключаются сотрудники: Claude Code или веб-версия Claude? От этого зависит задача 5.
-- Есть ли в рабочем проекте своя модель пользователя, свой `AdminSite` или модели с одинаковыми именами? Свой `AdminSite` не проверялся.
+- Сотрудники подключаются и из Claude Code, и из веб-версии (ответ 23.12.2026), поэтому задача 5 нужна.
+- Подключение к рабочему проекту и его настройки описаны в самом проекте, не здесь: форк публичный.

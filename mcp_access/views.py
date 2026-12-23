@@ -8,6 +8,7 @@ from django.shortcuts import render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_POST
+
 from django_admin_mcp.handlers.base import attach_messages_storage
 from django_admin_mcp.models import MCPToken
 from django_admin_mcp.tools import call_tool, get_tools

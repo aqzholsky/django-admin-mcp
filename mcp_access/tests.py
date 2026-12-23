@@ -2,10 +2,16 @@
 
 import json
 
+from crm.models import Contact as CrmContact
+from django.contrib import admin
+from django.contrib.admin import AdminSite
 from django.contrib.auth.models import Permission, User
-from django.test import TestCase
+from django.core.exceptions import ImproperlyConfigured
+from django.test import TestCase, override_settings
+from shop.models import Contact, Order, Payment, Vault
+
 from django_admin_mcp.models import MCPToken
-from shop.models import Order, Payment
+from mcp_access.registry import expose_configured_models
 
 
 class ReadOnlyMCPTests(TestCase):
@@ -129,3 +135,109 @@ class ReadOnlyMCPTests(TestCase):
         self.assertEqual(self.rpc("ping", token=second).status_code, 200)
         self.client.post(url, {"action": "revoke"})
         self.assertEqual(self.rpc("ping", token=second).status_code, 401)
+
+
+class ConfiguredModelsTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("cat", password="x", is_staff=True)
+        self.boss = User.objects.create_superuser("chief", password="x")
+        for codename in ("view_contact", "view_vault"):
+            self.user.user_permissions.add(*Permission.objects.filter(codename=codename))
+        self.vault = Vault.objects.create(pin="4321")
+        self.contact = Contact.objects.create(name="Ann", vault=self.vault, owner=self.boss)
+        self.inactive = CrmContact.objects.create(name="gone", active=False)
+        CrmContact.objects.create(name="here")
+        self.token = MCPToken.objects.create(user=self.user, name="t").get_plaintext_token()
+        self.boss_token = MCPToken.objects.create(user=self.boss, name="t").get_plaintext_token()
+
+    def call(self, name, arguments=None, token=None):
+        return ReadOnlyMCPTests.call(self, name, arguments, token)
+
+    def rpc(self, method, params=None, token=None):
+        return ReadOnlyMCPTests.rpc(self, method, params, token)
+
+    def names(self, token=None):
+        return ReadOnlyMCPTests.names(self, token)
+
+    def test_colliding_names_are_both_exposed_with_app_prefix(self):
+        names = self.names()
+        self.assertIn("list_shop_contact", names)
+        self.assertIn("list_crm_contact", names)
+        self.assertNotIn("list_contact", names)
+
+    def test_model_without_view_permission_is_hidden(self):
+        crm_view = Permission.objects.filter(codename="view_contact", content_type__app_label="crm")
+        self.user.user_permissions.remove(*crm_view)
+        self.assertNotIn("list_crm_contact", self.names())
+        self.assertTrue(self.call("list_crm_contact")["result"]["isError"])
+
+    def test_unconfigured_model_is_not_exposed(self):
+        self.assertFalse([n for n in self.names(self.boss_token) if "vault" in n])
+
+    def test_admin_queryset_limits_rows(self):
+        text = json.dumps(self.call("list_crm_contact"))
+        self.assertIn("here", text)
+        self.assertNotIn("gone", text)
+        self.assertTrue(self.call("get_crm_contact", {"id": self.inactive.pk})["result"]["isError"])
+
+    def test_fields_follow_admin_form_and_exclusions(self):
+        response = self.call("get_shop_contact", {"id": self.contact.pk, "include_related": True}, self.boss_token)
+        self.assertFalse(response["result"]["isError"], response)
+        text = json.dumps(response)
+        self.assertIn("Ann", text)
+        for leaked in ("HIDDEN-IN-ADMIN", "SECRET-KEY", "+100", "4321", "pbkdf2"):
+            with self.subTest(leaked):
+                self.assertNotIn(leaked, text)
+
+    def test_unexposed_related_model_serves_only_its_id(self):
+        response = self.call("related_shop_contact", {"id": self.contact.pk, "relation": "vault"}, self.boss_token)
+        self.assertFalse(response["result"]["isError"], response)
+        self.assertNotIn("4321", json.dumps(response))
+
+    def test_hidden_fields_cannot_be_probed(self):
+        probes = [
+            {"filters": {"api_key__startswith": "SECRET"}},
+            {"filters": {"note__startswith": "HIDDEN"}},
+            {"filters": {"vault__pin": "4321"}},
+            {"order_by": ["phone"]},
+        ]
+        for arguments in probes:
+            with self.subTest(arguments):
+                self.assertTrue(self.call("list_shop_contact", arguments, self.boss_token)["result"]["isError"])
+
+    def test_superuser_cannot_write(self):
+        attempts = {
+            "create_shop_contact": {"data": {"name": "new"}},
+            "update_shop_contact": {"id": self.contact.pk, "data": {"name": "changed"}},
+            "delete_shop_contact": {"id": self.contact.pk},
+            "bulk_crm_contact": {"operation": "delete", "items": [self.inactive.pk]},
+        }
+        for name, arguments in attempts.items():
+            with self.subTest(name):
+                self.assertIn("error", self.call(name, arguments, self.boss_token))
+        self.assertEqual(list(Contact.objects.values_list("name", flat=True)), ["Ann"])
+        self.assertEqual(CrmContact.objects.count(), 2)
+
+
+class ConfigurationErrorTests(TestCase):
+    def expose(self, models, admin_class):
+        site = AdminSite(name="probe")
+        site.register(Contact, admin_class)
+        with override_settings(MCP_ACCESS_MODELS=models):
+            expose_configured_models(site)
+
+    def test_unknown_field_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured):
+            self.expose({"shop.Contact": {"exclude": ["no_such_field"]}}, admin.ModelAdmin)
+
+    def test_dynamic_field_layout_needs_explicit_fields(self):
+        class DynamicAdmin(admin.ModelAdmin):
+            def get_fields(self, request, obj=None):
+                return ["name"]
+
+        with self.assertRaises(ImproperlyConfigured):
+            self.expose({"shop.Contact": {}}, DynamicAdmin)
+
+    def test_model_without_admin_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured), override_settings(MCP_ACCESS_MODELS={"shop.Vault": {}}):
+            expose_configured_models(AdminSite(name="empty"))

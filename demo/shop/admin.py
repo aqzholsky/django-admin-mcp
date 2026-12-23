@@ -2,7 +2,7 @@ from django.contrib import admin
 
 from mcp_access.admin import MCPReadableAdmin
 
-from .models import Order, Payment
+from .models import Contact, Order, Payment, Vault
 
 
 @admin.action(description="Wipe titles")
@@ -25,3 +25,14 @@ class OrderAdmin(MCPReadableAdmin):
 @admin.register(Payment)
 class PaymentAdmin(MCPReadableAdmin):
     pass
+
+
+@admin.register(Vault)
+class VaultAdmin(admin.ModelAdmin):
+    pass
+
+
+@admin.register(Contact)
+class ContactAdmin(admin.ModelAdmin):
+    fieldsets = [(None, {"fields": ["name", "phone", "api_key", "vault", "owner"]})]
+    list_display = ["id", "name"]
