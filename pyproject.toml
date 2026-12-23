@@ -62,10 +62,11 @@ Issues = "https://github.com/7tg/django-admin-mcp/issues"
 Changelog = "https://github.com/7tg/django-admin-mcp/releases"
 
 [tool.setuptools]
-packages = {find = {where = ["."], exclude = ["tests", "tests.*", "example", "example.*"]}}
+packages = {find = {where = ["."], exclude = ["tests", "tests.*", "example", "example.*", "demo", "demo.*"]}}
 
 [tool.setuptools.package-data]
 django_admin_mcp = ["py.typed"]
+mcp_access = ["templates/mcp_access/*.html"]
 
 [project.optional-dependencies]
 dev = [

@@ -1,0 +1,131 @@
+"""Запуск: python demo/manage.py test mcp_access (нужны модели из demo/shop)."""
+
+import json
+
+from django.contrib.auth.models import Permission, User
+from django.test import TestCase
+from django_admin_mcp.models import MCPToken
+from shop.models import Order, Payment
+
+
+class ReadOnlyMCPTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("ann", password="x", is_staff=True)
+        self.boss = User.objects.create_superuser("boss", password="x")
+        self.grant("view_order")
+        self.mine = Order.objects.create(title="mine", owner=self.user)
+        self.alien = Order.objects.create(title="alien", owner=self.boss)
+        Payment.objects.create(amount=5)
+        self.token = self.issue(self.user)
+        self.boss_token = self.issue(self.boss)
+
+    def grant(self, codename):
+        self.user.user_permissions.add(Permission.objects.get(codename=codename))
+
+    def issue(self, user):
+        return MCPToken.objects.create(user=user, name="t").get_plaintext_token()
+
+    def rpc(self, method, params=None, token=None):
+        return self.client.post(
+            "/mcp/",
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token or self.token}",
+        )
+
+    def names(self, token=None):
+        return {tool["name"] for tool in self.rpc("tools/list", token=token).json()["result"]["tools"]}
+
+    def call(self, name, arguments=None, token=None):
+        return self.rpc("tools/call", {"name": name, "arguments": arguments or {}}, token).json()
+
+    def assertToolError(self, response):
+        self.assertTrue(response["result"]["isError"], response)
+
+    def test_only_viewable_models_are_visible(self):
+        names = self.names()
+        self.assertIn("list_order", names)
+        self.assertFalse([n for n in names if "payment" in n])
+        self.assertToolError(self.call("list_payment"))
+
+    def test_token_table_is_hidden_even_from_superuser(self):
+        self.assertFalse([n for n in self.names(self.boss_token) if "mcptoken" in n])
+
+    def test_permission_changes_apply_immediately(self):
+        self.grant("view_payment")
+        self.assertIn("list_payment", self.names())
+        self.user.user_permissions.clear()
+        self.assertEqual(self.names(), {"find_models"})
+        self.assertToolError(self.call("list_order"))
+
+    def test_change_permission_implies_read_but_not_write(self):
+        self.user.user_permissions.clear()
+        self.grant("change_order")
+        self.assertIn("list_order", self.names())
+        self.assertNotIn("update_order", self.names())
+
+    def test_rows_and_fields_match_admin(self):
+        text = json.dumps(self.call("list_order"))
+        self.assertIn("mine", text)
+        self.assertNotIn("alien", text)
+        self.assertNotIn("TOPSECRET", text)
+        self.assertToolError(self.call("get_order", {"id": self.alien.pk}))
+        self.assertIn("alien", json.dumps(self.call("list_order", token=self.boss_token)))
+
+    def test_superuser_cannot_write(self):
+        attempts = {
+            "create_order": {"data": {"title": "n", "owner": self.boss.pk}},
+            "update_order": {"id": self.mine.pk, "data": {"title": "n"}},
+            "delete_order": {"id": self.mine.pk},
+            "bulk_order": {"operation": "delete", "items": [self.mine.pk]},
+            "action_order": {"action": "wipe", "ids": [self.mine.pk]},
+            "actions_order": {},
+        }
+        for name, arguments in attempts.items():
+            with self.subTest(name):
+                self.assertIn("error", self.call(name, arguments, self.boss_token))
+                self.assertNotIn(name, self.names(self.boss_token))
+        self.assertEqual(sorted(Order.objects.values_list("title", flat=True)), ["alien", "mine"])
+
+    def test_password_hash_never_leaks(self):
+        calls = [
+            ("related_order", {"id": self.mine.pk, "relation": "owner"}),
+            ("get_order", {"id": self.mine.pk, "include_related": True}),
+            ("list_order", {}),
+        ]
+        for name, arguments in calls:
+            with self.subTest(name):
+                response = self.call(name, arguments, self.boss_token)
+                self.assertFalse(response["result"]["isError"], response)
+                self.assertNotIn("pbkdf2", json.dumps(response))
+
+    def test_hidden_fields_cannot_be_probed(self):
+        probes = [
+            {"filters": {"owner__password__startswith": "pbkdf2"}},
+            {"filters": {"secret__startswith": "TOP"}},
+            {"order_by": ["secret"]},
+        ]
+        for arguments in probes:
+            with self.subTest(arguments):
+                self.assertToolError(self.call("list_order", arguments, self.boss_token))
+
+    def test_authentication(self):
+        self.assertEqual(self.rpc("ping", token="bad").status_code, 401)
+        for field in ("is_staff", "is_active"):
+            with self.subTest(field):
+                User.objects.filter(pk=self.user.pk).update(**{field: False})
+                self.assertEqual(self.rpc("ping").status_code, 401)
+                User.objects.filter(pk=self.user.pk).update(**{field: True})
+
+    def test_token_page(self):
+        url = "/admin/mcp-token/"
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.client.force_login(self.user)
+        first = self.client.post(url, {"action": "issue"}).context["plaintext"]
+        self.assertIn("list_order", self.names(first))
+        self.assertNotContains(self.client.get(url), first)
+        second = self.client.post(url, {"action": "issue"}).context["plaintext"]
+        self.assertEqual(self.rpc("ping", token=first).status_code, 401)
+        self.assertEqual(self.rpc("ping", token=second).status_code, 200)
+        self.client.post(url, {"action": "revoke"})
+        self.assertEqual(self.rpc("ping", token=second).status_code, 401)

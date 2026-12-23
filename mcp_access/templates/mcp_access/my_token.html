@@ -1,0 +1,16 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+{% if plaintext %}
+  <p><strong>Скопируйте токен сейчас, больше он не покажется:</strong></p>
+  <pre>{{ plaintext }}</pre>
+  <pre>claude mcp add --transport http django-admin {{ mcp_url }} --header "Authorization: Bearer {{ plaintext }}"</pre>
+{% elif token %}
+  <p>Токен действует до {{ token.expires_at }}. Последнее использование: {{ token.last_used_at|default:"ещё не было" }}.</p>
+{% else %}
+  <p>Токена пока нет.</p>
+{% endif %}
+<form method="post">{% csrf_token %}
+  <button class="button" name="action" value="issue">Выпустить новый токен</button>
+  {% if token %}<button class="button" name="action" value="revoke">Отозвать</button>{% endif %}
+</form>
+{% endblock %}
