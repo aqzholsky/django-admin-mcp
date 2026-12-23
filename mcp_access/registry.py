@@ -31,6 +31,9 @@ def expose_configured_models(site=admin.site):
         exposed.add(model)
 
     for model, model_admin in site._registry.items():
+        # django-constance registers a stand-in class without a primary key: there are no rows to serve.
+        if not hasattr(model._meta, "pk"):
+            continue
         if model not in exposed and not getattr(model_admin, "mcp_expose", False):
             # Relations reach admins that are not exposed; without this they would serve
             # every column, secrets included, to anyone with view permission.

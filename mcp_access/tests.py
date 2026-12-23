@@ -238,6 +238,14 @@ class ConfigurationErrorTests(TestCase):
         with self.assertRaises(ImproperlyConfigured):
             self.expose({"shop.Contact": {}}, DynamicAdmin)
 
+    def test_admin_of_class_without_primary_key_is_skipped(self):
+        stand_in = type("Config", (), {"_meta": type("Meta", (), {})()})
+        site = AdminSite(name="constance")
+        site._registry[stand_in] = admin_instance = type("StandInAdmin", (), {})()
+        with override_settings(MCP_ACCESS_MODELS={}):
+            expose_configured_models(site)
+        self.assertFalse(hasattr(admin_instance, "mcp_fields"))
+
     def test_model_without_admin_is_rejected(self):
         with self.assertRaises(ImproperlyConfigured), override_settings(MCP_ACCESS_MODELS={"shop.Vault": {}}):
             expose_configured_models(AdminSite(name="empty"))
