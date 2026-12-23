@@ -1,5 +1,6 @@
 """Запуск: python demo/manage.py test mcp_access (нужны модели из demo/shop)."""
 
+import io
 import json
 
 from crm.models import Contact as CrmContact
@@ -7,10 +8,11 @@ from django.contrib import admin
 from django.contrib.admin import AdminSite
 from django.contrib.auth.models import Permission, User
 from django.core.exceptions import ImproperlyConfigured
-from django.test import TestCase, override_settings
+from django.test import LiveServerTestCase, TestCase, override_settings
 from shop.models import Contact, Order, Payment, Vault
 
 from django_admin_mcp.models import MCPToken
+from mcp_access import bridge
 from mcp_access.registry import expose_configured_models
 
 
@@ -249,3 +251,36 @@ class ConfigurationErrorTests(TestCase):
     def test_model_without_admin_is_rejected(self):
         with self.assertRaises(ImproperlyConfigured), override_settings(MCP_ACCESS_MODELS={"shop.Vault": {}}):
             expose_configured_models(AdminSite(name="empty"))
+
+
+class BridgeTests(LiveServerTestCase):
+    def setUp(self):
+        user = User.objects.create_user("dan", password="x", is_staff=True)
+        user.user_permissions.add(Permission.objects.get(codename="view_order"))
+        self.token = MCPToken.objects.create(user=user, name="t").get_plaintext_token()
+        self.url = f"{self.live_server_url}/mcp/"
+
+    def run_bridge(self, *messages, url=None, token=None):
+        stdin = io.StringIO("".join(json.dumps(message) + "\n" for message in messages))
+        stdout = io.StringIO()
+        bridge.serve(stdin, stdout, url or self.url, token or self.token)
+        return [json.loads(line) for line in stdout.getvalue().splitlines()]
+
+    def test_forwards_requests_with_token_and_skips_notifications(self):
+        replies = self.run_bridge(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        )
+        self.assertEqual([reply["id"] for reply in replies], [1, 2])
+        self.assertIn("list_order", {tool["name"] for tool in replies[1]["result"]["tools"]})
+
+    def test_rejected_token_becomes_json_rpc_error(self):
+        (reply,) = self.run_bridge({"jsonrpc": "2.0", "id": 7, "method": "ping"}, token="mcp_bad.bad")
+        self.assertEqual(reply["id"], 7)
+        self.assertIn("token rejected", reply["error"]["message"])
+
+    def test_unreachable_server_becomes_json_rpc_error_without_token(self):
+        (reply,) = self.run_bridge({"jsonrpc": "2.0", "id": 3, "method": "ping"}, url="http://127.0.0.1:9/mcp/")
+        self.assertIn("unreachable", reply["error"]["message"])
+        self.assertNotIn(self.token, json.dumps(reply))
