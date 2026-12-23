@@ -2,6 +2,9 @@
 
 import io
 import json
+import os
+from pathlib import Path
+from unittest import mock
 
 from crm.models import Contact as CrmContact
 from django.contrib import admin
@@ -137,6 +140,28 @@ class ReadOnlyMCPTests(TestCase):
         self.assertEqual(self.rpc("ping", token=second).status_code, 200)
         self.client.post(url, {"action": "revoke"})
         self.assertEqual(self.rpc("ping", token=second).status_code, 401)
+
+    def test_token_page_gives_desktop_bridge_config(self):
+        self.client.force_login(self.user)
+        page = self.client.post("/admin/mcp-token/", {"action": "issue"})
+        server = json.loads(page.context["desktop_config"])["mcpServers"]["django-admin"]
+        self.assertEqual(server["env"]["MCP_ACCESS_TOKEN"], page.context["plaintext"])
+        self.assertTrue(server["env"]["MCP_ACCESS_URL"].endswith("/mcp/"))
+        self.assertContains(page, "/admin/mcp-token/mcp_bridge.py")
+
+    def test_bridge_download_is_staff_only_and_matches_module(self):
+        url = "/admin/mcp-token/mcp_bridge.py"
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.client.force_login(self.user)
+        response = self.client.get(url)
+        self.assertEqual(response.content.decode(), Path(bridge.__file__).read_text(encoding="utf-8"))
+        self.assertIn("attachment", response["Content-Disposition"])
+
+    def test_bridge_refuses_plain_http_to_remote_host(self):
+        env = {"MCP_ACCESS_URL": "http://admin.example.com/mcp/", "MCP_ACCESS_TOKEN": "mcp_x.y"}
+        with mock.patch.dict(os.environ, env), self.assertRaises(SystemExit) as stop:
+            bridge.main()
+        self.assertIn("https", str(stop.exception))
 
 
 class ConfiguredModelsTests(TestCase):

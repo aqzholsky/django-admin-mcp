@@ -8,9 +8,12 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TIMEOUT_SECONDS = 60
+# Plain http would send the token in clear text; only a local dev server is exempt.
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def forward(line, url, token):
@@ -60,7 +63,7 @@ def main():
     url, token = os.environ.get("MCP_ACCESS_URL"), os.environ.get("MCP_ACCESS_TOKEN")
     if not url or not token:
         sys.exit("Set MCP_ACCESS_URL and MCP_ACCESS_TOKEN")
-    if not url.startswith("https://"):
+    if not url.startswith("https://") and urllib.parse.urlsplit(url).hostname not in LOOPBACK_HOSTS:
         sys.exit("MCP_ACCESS_URL must be https://")
     serve(sys.stdin, sys.stdout, url, token)
 

@@ -1,10 +1,12 @@
 import json
+from pathlib import Path
 
 from asgiref.sync import sync_to_async
 from django.contrib import admin
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import render
+from django.urls import NoReverseMatch, reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_POST
@@ -117,4 +119,29 @@ def my_token(request):
         "plaintext": plaintext,
         "token": tokens.first(),
         "mcp_url": request.build_absolute_uri("/mcp/"),
+        "desktop_config": desktop_config(request, plaintext) if plaintext else None,
+        "bridge_url": bridge_script_url(),
     })
+
+
+def bridge_script_url():
+    try:
+        return reverse("mcp_bridge_script")
+    except NoReverseMatch:
+        return None
+
+
+def desktop_config(request, plaintext):
+    server = {
+        "command": "python3",
+        "args": ["/ABSOLUTE/PATH/TO/mcp_bridge.py"],
+        "env": {"MCP_ACCESS_URL": request.build_absolute_uri("/mcp/"), "MCP_ACCESS_TOKEN": plaintext},
+    }
+    return json.dumps({"mcpServers": {"django-admin": server}}, indent=2, ensure_ascii=False)
+
+
+def bridge_script(request):
+    source = (Path(__file__).with_name("bridge.py")).read_text(encoding="utf-8")
+    response = HttpResponse(source, content_type="text/x-python; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="mcp_bridge.py"'
+    return response

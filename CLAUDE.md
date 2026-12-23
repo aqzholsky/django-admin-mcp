@@ -123,3 +123,17 @@ python demo/manage.py runserver         # затем /admin/mcp-token/
 
 - Сотрудники подключаются и из Claude Code, и из веб-версии (ответ 23.12.2026), поэтому задача 5 нужна.
 - Подключение к рабочему проекту и его настройки описаны в самом проекте, не здесь: форк публичный.
+
+## Claude Desktop behind a VPN: stdio bridge
+
+- Claude Desktop custom connectors call the MCP server from Anthropic's cloud, not from the
+  employee's machine (support.claude.com, "Get started with custom connectors using remote MCP").
+  A VPN-only server is unreachable that way. Claude Code calls from the employee's machine.
+- `mcp_access/bridge.py` is a stdlib-only stdio MCP server run by Claude Desktop from
+  `claude_desktop_config.json`. It POSTs each JSON-RPC line to `MCP_ACCESS_URL` with
+  `MCP_ACCESS_TOKEN` and writes the reply to stdout. Notifications (no `id`) get no reply.
+- The host project serves the file with
+  `path("admin/mcp-token/mcp_bridge.py", admin.site.admin_view(bridge_script), name="mcp_bridge_script")`;
+  the token page then links it and prints a ready `mcpServers` block.
+- The bridge refuses plain `http://` except for loopback hosts (local dev).
+- Not covered: storing the token in Keychain / Credential Manager instead of the config file.
