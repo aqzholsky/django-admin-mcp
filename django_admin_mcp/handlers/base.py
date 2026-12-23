@@ -14,6 +14,7 @@ from decimal import Decimal
 from itertools import chain
 from typing import Any
 
+import pydantic_core
 from asgiref.sync import sync_to_async
 from django.contrib.admin.sites import site
 from django.contrib.messages.storage.base import BaseStorage
@@ -28,15 +29,11 @@ from django.forms.models import modelform_factory
 from django.http import HttpRequest
 from django.utils.datastructures import MultiValueDict
 from django.utils.text import slugify
-from pydantic import TypeAdapter
 
 from django_admin_mcp.handlers.uploads import bind_upload, summarize_uploads
 from django_admin_mcp.protocol.types import TextContent
 
 logger = logging.getLogger("django_admin_mcp")
-
-# Pydantic TypeAdapter for JSON serialization - reused across all json_response calls
-_JSON_ADAPTER = TypeAdapter(dict[str, Any])
 
 
 class MCPMessageStorage(BaseStorage):
@@ -128,10 +125,10 @@ def json_response(data: dict, indent: int | None = None) -> list[TextContent]:
     Returns:
         List containing a single TextContent with JSON-serialized data.
     """
-    # Use Pydantic TypeAdapter for JSON serialization with better type safety.
     # fallback=str covers types pydantic can't serialize natively, notably
     # Django's lazy translation proxies (gettext_lazy verbose_names/fieldsets).
-    json_bytes = _JSON_ADAPTER.dump_json(data, indent=indent, by_alias=True, fallback=str)
+    # pydantic_core.to_json takes it on every supported pydantic; TypeAdapter.dump_json only from 2.11.
+    json_bytes = pydantic_core.to_json(data, indent=indent, by_alias=True, fallback=str)
     return [TextContent(text=json_bytes.decode("utf-8"))]
 
 
@@ -203,9 +200,8 @@ def _serialize_data_for_log(data: dict[str, Any], max_length: int = 500, model_a
     Returns:
         Serialized JSON string, truncated if necessary with ellipsis.
     """
-    adapter = TypeAdapter(dict[str, Any])
     loggable = _redact_sensitive(summarize_uploads(data), model_admin)
-    data_json = adapter.dump_json(loggable, fallback=str).decode("utf-8")
+    data_json = pydantic_core.to_json(loggable, fallback=str).decode("utf-8")
 
     if len(data_json) > max_length:
         return data_json[: max_length - 3] + "..."
